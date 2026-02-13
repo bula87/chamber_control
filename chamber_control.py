@@ -5,25 +5,37 @@ import signal
 import socket
 from datetime import datetime
 import websockets
+import os
 
-# --- CONFIGURATION ---
-DEBUG = False        
-LOG_INFO = True     
-PRINTER_IP = "192.168.1.1"
-PANDA_IP   = "192.168.1.2"
-PANDA_URI  = f"ws://{PANDA_IP}/ws"
-MOONRAKER_URL = f"http://{PRINTER_IP}:7125"
+# --- CONFIG LOADER ---
+def load_config():
+    config_path = os.path.join(os.path.dirname(__file__), 'config.txt')
+    try:
+        with open(config_path, 'r') as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"FAILED TO LOAD CONFIG: {e}")
+        # Fallback defaults if file is missing
+        return {
+            "DEBUG": False, "LOG_INFO": True,
+            "PRINTER_IP": "127.0.0.1", "PANDA_IP": "127.0.0.1",
+            "FILAMENT_TEMP_MAP": {"PLA": 0, "PETG": 40, "REST": 60}
+        }
 
-# You can extend it for example:
-# FILAMENT_TEMP_MAP = {"PLA": 0, "PETG": 40, "ABS": 50, "REST": 60}
+CONFIG = load_config()
 
-FILAMENT_TEMP_MAP = {
-    "PLA": 0, "PETG": 40, "REST": 60      
-}
+# Assign variables from CONFIG
+DEBUG = CONFIG.get("DEBUG", False)
+LOG_INFO = CONFIG.get("LOG_INFO", True)
+PRINTER_IP = CONFIG.get("PRINTER_IP")
+PANDA_IP = CONFIG.get("PANDA_IP")
+PANDA_URI = f"ws://{PANDA_IP}/ws"
+MOONRAKER_URL = f"http://{PRINTER_IP}:{CONFIG.get('MOONRAKER_PORT', 7125)}"
 
-TEMP_OVERSHOOT_BUFFER = 2
-TEMP_OVERSHOOT_RESUME = 2   
-ABSOLUTE_SAFETY_LIMIT = 75.0 
+FILAMENT_TEMP_MAP = CONFIG.get("FILAMENT_TEMP_MAP")
+TEMP_OVERSHOOT_BUFFER = CONFIG.get("TEMP_OVERSHOOT_BUFFER", 2)
+TEMP_OVERSHOOT_RESUME = CONFIG.get("TEMP_OVERSHOOT_RESUME", 2)
+ABSOLUTE_SAFETY_LIMIT = CONFIG.get("ABSOLUTE_SAFETY_LIMIT", 75.0)
 
 class ChamberController:
     def __init__(self):
@@ -152,17 +164,21 @@ class ChamberController:
                 self.log_panda_status()
 
     async def panda_listener(self):
-        while self.is_running:
-            try:
-                async with websockets.connect(PANDA_URI, timeout=5) as ws:
-                    await ws.send(json.dumps({"query": 1}))
-                    while self.is_running:
-                        msg = await ws.recv()
-                        data = json.loads(msg)
-                        self.log("DEBUG", f"Panda RX: {msg}")
-                        self.update_panda_vars(data)
-            except: 
-                if self.is_running: await asyncio.sleep(2)
+      while self.is_running:
+          try:
+              # We connect, ask, and close every 10 seconds
+              async with websockets.connect(PANDA_URI, open_timeout=5) as ws:
+                  await ws.send(json.dumps({"query": 1}))
+                  # Wait for the response
+                  msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                  data = json.loads(msg)
+                  self.update_panda_vars(data)
+                  # Connection closes automatically here when leaving "with" block
+          except Exception as e:
+              self.log("DEBUG", f"Panda Poll Hint: {e}")
+          
+          # Wait 10 seconds before asking again
+          await asyncio.sleep(10)
 
     async def send_panda_command(self, temp, manual_mode=True, power_on=True, force=False):
         if self.command_in_progress and not force: return False
@@ -180,7 +196,12 @@ class ChamberController:
         
         try:
             self.log("DEBUG", f"Panda TX -> {json.dumps(payload)}")
-            async with websockets.connect(PANDA_URI, timeout=4) as ws:
+            async with websockets.connect(
+                    PANDA_URI, 
+                    open_timeout=10, 
+                    ping_interval=30,  # Send a ping every 30 seconds instead of 20
+                    ping_timeout=20    # Wait 20 seconds for a reply instead of 10
+                ) as ws:
                 await ws.send(json.dumps(payload))
                 await ws.send(json.dumps({"query": 1}))
                 for _ in range(5):
@@ -206,7 +227,12 @@ class ChamberController:
         payload = {"settings": {"work_mode": t_mode}}
         try:
             self.log("DEBUG", f"Panda TX -> {json.dumps(payload)}")
-            async with websockets.connect(PANDA_URI, timeout=4) as ws:
+            async with websockets.connect(
+                    PANDA_URI, 
+                    open_timeout=10, 
+                    ping_interval=30,  # Send a ping every 30 seconds instead of 20
+                    ping_timeout=20    # Wait 20 seconds for a reply instead of 10
+                ) as ws:
                 await ws.send(json.dumps(payload))
                 await ws.send(json.dumps({"query": 1}))
                 for _ in range(5):
@@ -231,7 +257,12 @@ class ChamberController:
         
         try:
             self.log("DEBUG", f"Panda TX -> {json.dumps(payload)}")
-            async with websockets.connect(PANDA_URI, timeout=4) as ws:
+            async with websockets.connect(
+                    PANDA_URI, 
+                    open_timeout=10, 
+                    ping_interval=30,  # Send a ping every 30 seconds instead of 20
+                    ping_timeout=20    # Wait 20 seconds for a reply instead of 10
+                ) as ws:
                 await ws.send(json.dumps(payload))
                 await ws.send(json.dumps({"query": 1}))
                 for _ in range(5):
@@ -257,7 +288,12 @@ class ChamberController:
         
         try:
             self.log("DEBUG", f"Panda TX -> {json.dumps(payload)}")
-            async with websockets.connect(PANDA_URI, timeout=4) as ws:
+            async with websockets.connect(
+                    PANDA_URI, 
+                    open_timeout=10, 
+                    ping_interval=30,  # Send a ping every 30 seconds instead of 20
+                    ping_timeout=20    # Wait 20 seconds for a reply instead of 10
+                ) as ws:
                 await ws.send(json.dumps(payload))
                 await ws.send(json.dumps({"query": 1}))
                 for _ in range(5):
@@ -293,7 +329,17 @@ class ChamberController:
 
     async def monitor_loop(self):
         self.print_header()
-        while not self.initial_sync_done and self.is_running: await asyncio.sleep(0.5)
+        
+        # Give the listener 15 seconds to sync, otherwise warn and continue
+        sync_timeout = 15 
+        while not self.initial_sync_done and self.is_running and sync_timeout > 0:
+            if sync_timeout % 5 == 0:
+                self.log("INIT", f"Waiting for Panda sync... ({sync_timeout}s left)")
+            await asyncio.sleep(1)
+            sync_timeout -= 1
+            
+        if not self.initial_sync_done:
+            self.log("WARNING", "Initial Panda sync failed/timed out. Proceeding anyway...")
 
         while self.is_running:
             try:
@@ -327,25 +373,27 @@ class ChamberController:
                         self.log("EVENT", f"Detected Active Job ({file}) | Primary Filament: {active_fil} -> Panda Target: {self.target_temp_for_material}°C")
                     else:
                         self.target_temp_for_material = 0
-                        self.log("EVENT", "No Active Jobs -> Ensuring Panda target temp set to 0°C")
+                        self.log("EVENT", "No Active Jobs -> Ensuring Panda target temp set to 0°C and power off")
                     self.last_state, self.last_filename = state, file
 
                 # Power/Overshoot logic
-                d_temp, d_manual_mode, d_power = self.target_temp_for_material, (state == "printing"), (state == "printing")
+                d_temp, d_manual_mode, d_power = self.target_temp_for_material, (state == "printing" and self.target_temp_for_material > 0), (state == "printing")
                 if k_chamb >= ABSOLUTE_SAFETY_LIMIT:
                     d_temp, d_manual_mode, d_power = 0, False, False
                 elif state == "printing":
                     if k_chamb >= (self.target_temp_for_material + TEMP_OVERSHOOT_BUFFER):
                         if not self.overshoot_active: 
                             self.log("INFO", f"Overshoot: [K]Chamber {k_chamb}°C > {(self.target_temp_for_material + TEMP_OVERSHOOT_BUFFER)}°C")
-                        self.overshoot_active, d_temp = True, 0
+                        self.overshoot_active = True
                     elif self.overshoot_active and k_chamb <= (self.target_temp_for_material - TEMP_OVERSHOOT_RESUME):
                         self.overshoot_active = False
 
+                if self.overshoot_active: d_temp = 0
                 asyncio.create_task(self.send_panda_command(d_temp, d_manual_mode, d_power))
 
-                safety_str = "true" if k_chamb >= ABSOLUTE_SAFETY_LIMIT else "false"
-                self.log("INFO", f"Chamber [K]{k_chamb:.1f}°C/[P]{self.panda_internal_temp:.1f}°C | Target [P]{self.panda_set_temp}°C | Bed [K]{k_bed:.1f}°C/{int(k_bed_t)}°C | Overshoot: {self.overshoot_active} | Safety: {safety_str}")
+                safety_str = "True" if k_chamb >= ABSOLUTE_SAFETY_LIMIT else "False"
+                self.log("INFO", f"Printer[K]: Chamber temp. {k_chamb:.1f}°C/--°C | Bed temp. {k_bed:.1f}°C/{int(k_bed_t)}°C")
+                self.log("INFO", f"Panda[P]:   Chamber temp. {self.panda_internal_temp:.1f}°C/{self.panda_set_temp}°C | PowerOn {self.panda_work_on == 1} | ManualMode {self.panda_work_mode == 2} | Overshoot: {self.overshoot_active} | Safety: {safety_str}")
 
             except Exception as e: 
                 self.log("DEBUG", f"Monitor Exception: {e}")
@@ -399,6 +447,7 @@ async def main():
     for attempt in range(1, 4):
         if await c.send_panda_mode(manual_mode=False, force=True):
             c.log("SUCCESS", f"Panda confirmed auto mode on attempt {attempt}.")
+            success = True
             break
         else:
             c.log("RETRY", f"Attempt {attempt} failed, retrying...")
